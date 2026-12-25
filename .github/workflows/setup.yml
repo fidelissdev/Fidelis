@@ -1,0 +1,15 @@
+name: Gerar Setup
+on: [push, workflow_dispatch]
+jobs:
+  setup:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: choco install innosetup -y --no-progress
+      - run: .\gerar_setup.bat
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FidelisOptmizer_Setup
+          path: FidelisOptmizer_Setup.exe
+          if-no-files-found: error
