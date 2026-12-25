@@ -5,6 +5,7 @@
 #include <tlhelp32.h>
 #include <dxgi.h>
 #include <pdh.h>
+#include <pdhmsg.h>
 #include <dwmapi.h>
 #include <string>
 #include <vector>
