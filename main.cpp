@@ -24,23 +24,118 @@ typedef LONG (NTAPI *QTimer)(PULONG,PULONG,PULONG);
 typedef LONG (NTAPI *STimer)(ULONG,BOOLEAN,PULONG);
 SysInfo ntQuery; SetSys ntSet; QTimer qTimer; STimer sTimer;
 
-struct Saved { DWORD pid,set; DWORD_PTR aff; };
+struct Saved { DWORD pid,set; DWORD_PTR aff; bool io; };
 std::vector<Saved> saved;
 std::vector<std::wstring> stopped;
 #pragma comment(lib,"comdlg32.lib")
 struct Profile { wchar_t path[260]; wchar_t kill[256]; DWORD flags; };
-std::vector<Profile> prof; int sel=0,cur=-1,tab=0,pressed=0;
-DWORD cfg[3]={115,80,1}; // áreas, limite %, automático
+std::vector<Profile> prof; int sel=0,cur=-1,tab=0,pressed=0,sub1=0,sub2=0;
+DWORD cfg[5]={115,80,1,90,90}; // áreas, limite %, automático
 DWORD flags=0; bool on=true,active=false,timerSet=false; wchar_t note[80]=L"";
 float S=1;
 double ramT=1,ramU=0,standby=0,vramT=0,vramU=0; ULONGLONG lastPurge=0;
 PDH_HQUERY query; PDH_HCOUNTER counter;
 const double GB=1073741824.0;
 
+#include <powrprof.h>
+#include <psapi.h>
+#pragma comment(lib,"powrprof.lib")
+#pragma comment(lib,"psapi.lib")
+double pfT=0,pfU=0,cacheT=0,cacheU=0;
+const wchar_t *APP=L"Software\\FidelisOptmizer", *GM=L"Software\\Microsoft\\GameBar",
+ *GPU=L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers",
+ *LAYERS=L"Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers";
+BOOL CALLBACK PageFile(LPVOID,PENUM_PAGE_FILE_INFORMATION i,LPCWSTR){
+  SYSTEM_INFO si; GetSystemInfo(&si); double k=si.dwPageSize/1073741824.0;
+  pfT+=i->TotalSize*k; pfU+=i->TotalInUse*k; return TRUE;
+}
+DWORD Read(HKEY r,const wchar_t*k,const wchar_t*v,DWORD def){
+  DWORD d=def,n=4; RegGetValueW(r,k,v,RRF_RT_REG_DWORD,0,&d,&n); return d; }
+void Change(HKEY r,const wchar_t*k,const wchar_t*v,const wchar_t*bak,DWORD val){
+  if(Read(HKEY_CURRENT_USER,APP,bak,0xFFFFFFF0)==0xFFFFFFF0){ DWORD o=Read(r,k,v,0xFFFFFFF1);
+    RegSetKeyValueW(HKEY_CURRENT_USER,APP,bak,REG_DWORD,&o,4); }
+  RegSetKeyValueW(r,k,v,REG_DWORD,&val,4);
+}
+void Undo(HKEY r,const wchar_t*k,const wchar_t*v,const wchar_t*bak){
+  DWORD o=Read(HKEY_CURRENT_USER,APP,bak,0xFFFFFFF0); if(o==0xFFFFFFF0)return;
+  if(o==0xFFFFFFF1) RegDeleteKeyValueW(r,k,v); else RegSetKeyValueW(r,k,v,REG_DWORD,&o,4);
+  RegDeleteKeyValueW(HKEY_CURRENT_USER,APP,bak);
+}
+const GUID HIGH={0x8c5e7fda,0xe8bf,0x4a96,{0x9a,0x85,0xa6,0xe2,0x3a,0x8c,0x63,0x5c}};
+const GUID ULTI={0xe9a42b02,0xd5df,0x448d,{0xaa,0x00,0x03,0xf1,0x47,0x49,0xeb,0x61}};
+void PlanOn(){
+  GUID*c; if(PowerGetActiveScheme(0,&c))return; GUID g[2]={*c,ULTI}; LocalFree(c);
+  if(!memcmp(&g[0],&HIGH,16)||!memcmp(&g[0],&ULTI,16))return;
+  if(PowerSetActiveScheme(0,&g[1])){ g[1]=HIGH; if(PowerSetActiveScheme(0,&g[1]))return; }
+  RegSetKeyValueW(HKEY_CURRENT_USER,APP,L"plan",REG_BINARY,g,sizeof g);
+}
+void PlanBack(){
+  GUID g[2],*c; DWORD n=sizeof g;
+  if(RegGetValueW(HKEY_CURRENT_USER,APP,L"plan",RRF_RT_REG_BINARY,0,g,&n))return;
+  if(!PowerGetActiveScheme(0,&c)){ if(!memcmp(c,&g[1],16)) PowerSetActiveScheme(0,&g[0]); LocalFree(c); }
+  RegDeleteKeyValueW(HKEY_CURRENT_USER,APP,L"plan");
+}
+void IoPrio(HANDLE h,ULONG from,ULONG to,bool*done){
+  typedef LONG(NTAPI*Q)(HANDLE,int,PVOID,ULONG,PULONG); typedef LONG(NTAPI*W)(HANDLE,int,PVOID,ULONG);
+  HMODULE nt=GetModuleHandleW(L"ntdll.dll");
+  Q q=(Q)GetProcAddress(nt,"NtQueryInformationProcess"); W w=(W)GetProcAddress(nt,"NtSetInformationProcess");
+  ULONG v=0; if(q&&w&&q(h,33,&v,4,0)>=0&&v==from&&w(h,33,&to,4)>=0&&done)*done=true;
+}
+// NVAPI: del = volta ao padrão. old != 0: guarda o valor anterior e pula se já for o desejado.
+bool Nv(unsigned id,DWORD val,bool del,DWORD*old){
+  HMODULE dll=LoadLibraryW(L"nvapi64.dll"); if(!dll)return false;
+  typedef void*(*QI)(unsigned); QI qi=(QI)GetProcAddress(dll,"nvapi_QueryInterface"); if(!qi)return false;
+  typedef int(*F0)(); typedef int(*F1)(void*); typedef int(*F2)(void*,void*); typedef int(*F3)(void*,void*,void*);
+  typedef int(*FD)(void*,void*,unsigned); typedef int(*FG)(void*,void*,unsigned,void*);
+  void *se=0,*pr=0; static DWORD d[3080];
+  if(((F0)qi(0x0150E828))()||((F1)qi(0x0694D52E))(&se))return false;
+  bool ok=!((F1)qi(0x375DBD6B))(se)&&!((F2)qi(0xDA8466A0))(se,&pr);
+  if(ok&&old){ memset(d,0,sizeof d); d[0]=0x13020; *old=0xFFFFFFFF;
+    if(!((FG)qi(0x73BF8338))(se,pr,id,d)&&d[1027]==0){ if(d[2055]==val) ok=false; else *old=d[2055]; } }
+  if(ok){
+    if(del) ((FD)qi(0xE4A26362))(se,pr,id);
+    else { memset(d,0,sizeof d); d[0]=0x13020; d[1025]=id; d[2055]=val; ok=!((F3)qi(0x577DD202))(se,pr,d); }
+    ok=ok&&!((F1)qi(0xFCBC7E14))(se);
+  }
+  ((F1)qi(0xDAD9CFF8))(se); return ok;
+}
+bool NvCache(DWORD mb){ return Nv(0x00AC8497,mb,mb==0,0); }
+void GpuOn(){ DWORD o; if(Nv(0x1057EB71,1,false,&o)) RegSetKeyValueW(HKEY_CURRENT_USER,APP,L"gpu",REG_DWORD,&o,4); }
+void GpuBack(){
+  DWORD o=Read(HKEY_CURRENT_USER,APP,L"gpu",0xFFFFFFF0); if(o==0xFFFFFFF0)return;
+  if(Nv(0x1057EB71,o,o==0xFFFFFFFF,0)) RegDeleteKeyValueW(HKEY_CURRENT_USER,APP,L"gpu");
+}
+// Core Parking: mínimo de núcleos ativos = 100% no plano atual.
+const GUID CPU_SUB={0x54533251,0x82be,0x4824,{0x96,0xc1,0x47,0xb6,0x0b,0x74,0x0d,0x00}};
+const GUID CPU_PARK={0x0cc5b647,0xc1df,0x4637,{0x89,0x1a,0xde,0xc3,0x5c,0x31,0x85,0x83}};
+struct Park{ GUID plan; DWORD old; };
+void ParkOn(){
+  GUID*c; if(PowerGetActiveScheme(0,&c))return; Park p={*c,100}; LocalFree(c);
+  if(PowerReadACValueIndex(0,&p.plan,&CPU_SUB,&CPU_PARK,&p.old)||p.old>=100)return;
+  if(PowerWriteACValueIndex(0,&p.plan,&CPU_SUB,&CPU_PARK,100))return;
+  PowerSetActiveScheme(0,&p.plan);
+  RegSetKeyValueW(HKEY_CURRENT_USER,APP,L"park",REG_BINARY,&p,sizeof p);
+}
+void ParkBack(){
+  Park p; DWORD n=sizeof p,v=0; if(RegGetValueW(HKEY_CURRENT_USER,APP,L"park",RRF_RT_REG_BINARY,0,&p,&n))return;
+  if(!PowerReadACValueIndex(0,&p.plan,&CPU_SUB,&CPU_PARK,&v)&&v==100){
+    PowerWriteACValueIndex(0,&p.plan,&CPU_SUB,&CPU_PARK,p.old);
+    GUID*c; if(!PowerGetActiveScheme(0,&c)){ PowerSetActiveScheme(0,c); LocalFree(c); } }
+  RegDeleteKeyValueW(HKEY_CURRENT_USER,APP,L"park");
+}
+void Fso(Profile&p,HWND w,bool enable){
+  const wchar_t*val=L"~ DISABLEDXMAXIMIZEDWINDOWEDMODE";
+  if(enable){
+    DWORD n=0; if(!RegGetValueW(HKEY_CURRENT_USER,LAYERS,p.path,RRF_RT_REG_SZ,0,0,&n)){
+      MessageBoxW(w,L"Este jogo já tem uma configuração de compatibilidade. Ela foi mantida.",L"FidelisOptmizer",0); return; }
+    RegSetKeyValueW(HKEY_CURRENT_USER,LAYERS,p.path,REG_SZ,val,(lstrlenW(val)+1)*2); p.flags|=512;
+  } else { RegDeleteKeyValueW(HKEY_CURRENT_USER,LAYERS,p.path); p.flags&=~512u; }
+}
+
 void Privilege(){
   HANDLE t;
   if(!OpenProcessToken(GetCurrentProcess(),TOKEN_ADJUST_PRIVILEGES,&t))return;
-  for(auto n:{L"SeProfileSingleProcessPrivilege",L"SeIncreaseQuotaPrivilege"}){
+  for(auto n:{L"SeProfileSingleProcessPrivilege",L"SeIncreaseQuotaPrivilege",L"SeIncreaseBasePriorityPrivilege"}){
     TOKEN_PRIVILEGES p={1};
     LookupPrivilegeValueW(0,n,&p.Privileges[0].Luid);
     p.Privileges[0].Attributes=SE_PRIVILEGE_ENABLED;
@@ -66,7 +161,10 @@ int Purge(){
 void Monitor(){
   MEMORYSTATUSEX m={sizeof m}; GlobalMemoryStatusEx(&m);
   ramT=m.ullTotalPhys/GB; ramU=(m.ullTotalPhys-m.ullAvailPhys)/GB;
-  if(on&&cfg[2]&&m.dwMemoryLoad>=cfg[1]&&GetTickCount64()-lastPurge>60000) Purge();
+  pfT=pfU=0; EnumPageFilesW(PageFile,0);
+  struct { SIZE_T cur,peak; ULONG f; SIZE_T a,b,c,d; ULONG e,g; } fc={0};
+  if(ntQuery&&ntQuery(21,&fc,sizeof fc,0)>=0){ cacheU=fc.cur/GB; cacheT=fc.peak/GB; }
+  if(on&&cfg[2]&&(m.dwMemoryLoad>=cfg[1]||(pfT>0&&pfU/pfT*100>=cfg[3])||(cacheT>0&&cacheU/cacheT*100>=cfg[4]))&&GetTickCount64()-lastPurge>60000) Purge();
   ULONG_PTR l[22]={0};
   if(ntQuery && ntQuery(80,l,sizeof l,0)>=0){
     SYSTEM_INFO si; GetSystemInfo(&si);
@@ -105,6 +203,7 @@ void Touch(DWORD pid,DWORD prio,bool game){
       if(count>=4 && SetProcessAffinityMask(h,mask&sa)) s.aff=pa;
     }
   }
+  if(game&&(flags&1024)) IoPrio(h,2,3,&s.io);
   saved.push_back(s); CloseHandle(h);
 }
 
@@ -161,6 +260,9 @@ void Apply(){
   active=true;
   if(flags&1) Purge();
   if(flags&8) Services(true);
+  if(flags&256) PlanOn();
+  if(flags&2048) ParkOn();
+  if(flags&4096) GpuOn();
   ULONG mn,mx,cur;
   if((flags&16)&&qTimer&&sTimer&&qTimer(&mn,&mx,&cur)>=0&&cur>5000) timerSet=sTimer(5000,TRUE,&cur)>=0;
   if(flags&32){
@@ -175,9 +277,10 @@ void Restore(){
     HANDLE h=OpenProcess(PROCESS_SET_INFORMATION|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,s.pid); if(!h)continue;
     if(s.set&&GetPriorityClass(h)==s.set) SetPriorityClass(h,NORMAL_PRIORITY_CLASS);
     if(s.aff) SetProcessAffinityMask(h,s.aff);
+    if(s.io) IoPrio(h,3,2,0);
     CloseHandle(h);
   }
-  saved.clear(); Services(false); cur=-1;
+  saved.clear(); Services(false); ParkBack(); GpuBack(); PlanBack(); cur=-1;
   ULONG cur; if(timerSet) sTimer(5000,FALSE,&cur);
   timerSet=false; active=false;
 }
@@ -245,8 +348,8 @@ void Btn(Graphics&g,int id,float x,float y,float w,float h,const wchar_t*t){
   Text(g,t,x,y+(pressed==id?1:0),w,h,13,WHITE,true); hits.push_back({RectF(x,y,w,h),id});
 }
 void Tog(Graphics&g,int id,float y,const wchar_t*t,bool v){
-  Text(g,t,18,y,300,28,13,WHITE); Box(g,324,y+4,42,20,10,v?ACC:LINE);
-  SolidBrush k(WHITE); g.FillEllipse(&k,v?349.f:327.f,y+7,14.f,14.f); hits.push_back({RectF(18,y,348,28),id});
+  Text(g,t,18,y,300,23,13,WHITE); Box(g,324,y+2,42,20,10,v?ACC:LINE);
+  SolidBrush k(WHITE); g.FillEllipse(&k,v?349.f:327.f,y+5,14.f,14.f); hits.push_back({RectF(18,y,348,23),id});
 }
 void Paint(HWND w){
   PAINTSTRUCT ps; HDC dc=BeginPaint(w,&ps); RECT r; GetClientRect(w,&r);
@@ -255,40 +358,65 @@ void Paint(HWND w){
     Graphics g(m); g.SetSmoothingMode(SmoothingModeAntiAlias); g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
     g.Clear(BG); g.ScaleTransform(S,S); hits.clear(); wchar_t t[300];
     Text(g,L"FidelisOptmizer",62,10,240,40,20,WHITE);
-    Btn(g,1,306,16,60,28,on?L"Ligado":L"Desl.");
-    Btn(g,2,18,58,170,30,tab==0?L"● Memória":L"Memória");
-    Btn(g,3,196,58,170,30,tab==1?L"● Jogos":L"Jogos");
+    Box(g,324,20,42,20,10,on?ACC:LINE); { SolidBrush k(WHITE); g.FillEllipse(&k,on?349.f:327.f,23.f,14.f,14.f); } hits.push_back({RectF(318,14,54,32),1});
+    const wchar_t* tabs[3]={L"Memória",L"Jogos",L"Sistema"};
+    for(int i=0;i<3;i++){ Btn(g,2+i,18.f+i*118,58,112,30,tabs[i]); if(tab==i) Box(g,48.f+i*118,84,52,3,1,WHITE); }
     if(tab==0){
-      const wchar_t* lab[3]={L"RAM",L"Em espera",L"VRAM"};
-      double val[3]={ramU,standby,vramU}, mx[3]={ramT,ramT,vramT};
-      for(int i=0;i<3;i++){
-        float y=98.f+i*26, p=mx[i]>0?(float)(val[i]/mx[i]):0; if(p>1)p=1;
-        swprintf_s(t,L"%.1f GB (%d%%)",val[i],int(p*100));
-        Text(g,lab[i],18,y,80,22,12,DIM); Text(g,t,262,y,110,22,12,WHITE);
-        Box(g,100,y+8,152,6,3,LINE); if(p>0.05f) Box(g,100,y+8,152*p,6,3,ACC);
+      const wchar_t* lab[5]={L"RAM",L"Em espera",L"VRAM",L"Paginação",L"Cache"};
+      double val[5]={ramU,standby,vramU,pfU,cacheU}, mx[5]={ramT,ramT,vramT,pfT,cacheT};
+      DWORD lim[5]={cfg[1],101,101,cfg[3],cfg[4]};
+      for(int i=0;i<5;i++){
+        float y=96.f+i*24, p=mx[i]>0?(float)(val[i]/mx[i]):0; if(p>1)p=1;
+        Color c=p*100>=lim[i]?Color(232,120,60):WHITE;
+        swprintf_s(t,L"%.1f / %.1f GB (%d%%)",val[i],mx[i],int(p*100));
+        Text(g,lab[i],18,y,80,22,12,DIM); Text(g,t,226,y,150,22,12,c);
+        Box(g,96,y+8,122,6,3,LINE); if(p>0.05f) Box(g,96,y+8,122*p,6,3,p*100>=lim[i]?c:ACC);
       }
-      const wchar_t* a[7]={L"Memória dos processos (working set)",L"Cache de arquivos do sistema",L"Lista de páginas modificadas",
-        L"Standby List completa",L"Standby de baixa prioridade",L"Cache do registro",L"Combinar listas de memória"};
-      for(int i=0;i<7;i++) Tog(g,10+i,184.f+i*28,a[i],(cfg[0]>>i)&1);
-      Tog(g,20,392,L"Limpar automaticamente",cfg[2]!=0);
-      swprintf_s(t,L"Limpar quando o uso chegar a %u%%",cfg[1]); Text(g,t,18,428,240,30,13,WHITE);
-      Btn(g,21,270,428,44,30,L"−"); Btn(g,22,322,428,44,30,L"+");
-      Btn(g,23,18,470,348,40,L"Limpar RAM agora (Ctrl+F1)");
-    } else {
+      Btn(g,80,18,224,170,28,sub1==0?L"● Automática":L"Automática");
+      Btn(g,81,196,224,170,28,sub1==1?L"● O que limpar":L"O que limpar");
+      if(sub1==0){
+        Tog(g,20,264,L"Limpar automaticamente",cfg[2]!=0);
+        const wchar_t* n[3]={L"RAM",L"paginação",L"cache do sistema"}; int ix[3]={1,3,4};
+        for(int i=0;i<3;i++){ float y=296.f+i*36;
+          swprintf_s(t,L"Limite de %s: %u%%",n[i],cfg[ix[i]]); Text(g,t,18,y,240,30,13,WHITE);
+          Btn(g,i?22+i*2:21,270,y,44,30,L"−"); Btn(g,i?23+i*2:22,322,y,44,30,L"+"); }
+      } else {
+        const wchar_t* a[7]={L"Memória dos processos",L"Cache de arquivos do sistema",L"Lista de páginas modificadas",
+          L"Standby List completa",L"Standby de baixa prioridade",L"Cache do registro",L"Combinar listas de memória"};
+        for(int i=0;i<7;i++) Tog(g,10+i,262.f+i*27,a[i],(cfg[0]>>i)&1);
+      }
+      Btn(g,23,18,496,348,38,L"Limpar RAM agora");
+    } else if(tab==1){
       bool has=!prof.empty(); if(sel>=(int)prof.size())sel=0;
       Text(g,active?L"Jogo aberto: perfil aplicado":L"Aguardando o jogo",18,92,348,22,12,DIM,true);
-      Btn(g,30,18,118,36,30,L"‹"); Btn(g,31,330,118,36,30,L"›");
-      Text(g,has?Base(prof[sel].path):L"Nenhum jogo adicionado",58,118,268,30,14,WHITE,true);
-      Btn(g,32,18,154,170,30,L"Adicionar jogo (.exe)"); Btn(g,33,196,154,170,30,L"Remover jogo");
+      Btn(g,30,18,116,36,30,L"‹"); Btn(g,31,330,116,36,30,L"›");
+      Text(g,has?Base(prof[sel].path):L"Nenhum jogo adicionado",58,116,268,30,14,WHITE,true);
+      Btn(g,32,18,150,170,30,L"Adicionar jogo (.exe)"); Btn(g,33,196,150,170,30,L"Remover jogo");
       if(has){
-        const wchar_t* a[8]={L"Limpar RAM ao abrir",L"Prioridade: jogo alta, fundo baixa",L"Usar núcleos físicos, sem o 0",
-          L"Pausar serviços e Windows Update",L"Timer de 0,5 ms",L"Limpar DNS",L"Fechar Xbox Game Bar",L"Fechar os processos da lista"};
-        for(int i=0;i<8;i++) Tog(g,40+i,192.f+i*28,a[i],(prof[sel].flags>>i)&1);
-        swprintf_s(t,L"Fechar: %s",prof[sel].kill[1]?prof[sel].kill+1:L"(lista vazia)");
-        Text(g,t,18,422,348,28,12,DIM);
-        Btn(g,34,18,454,170,30,L"Programas a fechar"); Btn(g,35,196,454,170,30,L"Esvaziar lista");
+        const wchar_t* sec[3]={L"Desempenho",L"Energia",L"Segundo plano"};
+        for(int i=0;i<3;i++){ Btn(g,70+i,18.f+i*118,192,112,28,sec[i]); if(sub2==i) Box(g,48.f+i*118,216,52,3,1,WHITE); }
+        const wchar_t* a[13]={L"Limpar RAM ao abrir",L"Prioridade: jogo alta, fundo baixa",L"Núcleos físicos, sem o 0 (teste)",
+          L"Pausar serviços e Windows Update",L"Timer de 0,5 ms",L"Limpar DNS",L"Fechar Xbox Game Bar",L"Fechar os programas da lista",
+          L"Plano de desempenho máximo",L"Sem otimização de tela cheia",L"Prioridade de disco (E/S) alta",
+          L"Desativar Core Parking",L"GPU NVIDIA em energia máxima"};
+        const int list[3][5]={{1,2,10,9,-1},{8,11,12,4,-1},{0,3,5,6,7}};
+        for(int i=0;i<5;i++){ int b=list[sub2][i]; if(b>=0) Tog(g,100+b,232.f+i*30,a[b],(prof[sel].flags>>b)&1); }
+        if(sub2==2){
+          swprintf_s(t,L"Fechar: %s",prof[sel].kill[1]?prof[sel].kill+1:L"(lista vazia)");
+          Text(g,t,18,400,348,20,12,DIM);
+          Btn(g,34,18,424,170,30,L"Programas a fechar"); Btn(g,35,196,424,170,30,L"Esvaziar lista");
+        }
       }
-      Btn(g,36,18,498,348,32,L"Limpar temp e shaders");
+    } else {
+      DWORD nv=Read(HKEY_CURRENT_USER,APP,L"nv",0);
+      Text(g,L"WINDOWS",18,104,348,20,12,DIM);
+      Tog(g,51,128,L"Modo de Jogo",Read(HKEY_CURRENT_USER,GM,L"AutoGameModeEnabled",1)!=0);
+      Tog(g,52,158,L"HAGS (exige reiniciar o PC)",Read(HKEY_LOCAL_MACHINE,GPU,L"HwSchMode",1)==2);
+      Text(g,L"PLACA DE VÍDEO NVIDIA",18,206,348,20,12,DIM);
+      Tog(g,38,230,L"Cache de shaders: 10 GB",nv==10240);
+      Tog(g,39,260,L"Cache de shaders: ilimitado",nv==0xFFFFFFFF);
+      Text(g,L"ARQUIVOS",18,308,348,20,12,DIM);
+      Btn(g,36,18,334,348,34,L"Limpar temp e shaders");
     }
     Btn(g,37,18,544,348,36,L"Reverter todas as alterações");
     Text(g,note,0,584,384,22,12,WHITE,true);
@@ -324,10 +452,54 @@ void Apps(HWND w){
   else if(list.size()+name.size()<254){ wcscat_s(prof[sel].kill,(name+L";").c_str()); Toast(w,L"✓ Será fechado ao abrir o jogo"); }
 }
 
+const wchar_t* Warn(int id){
+  switch(id){
+    case 10: return L"Limpar a memória dos processos pode causar engasgos, principalmente durante a partida.";
+    case 12: return L"Gravar a lista modificada usa o disco e pode causar travadinhas.";
+    case 13: return L"Limpar toda a Standby List faz o jogo reler arquivos do disco e pode causar engasgos.";
+    case 20: return L"A limpeza automática pode acontecer no meio da partida e causar engasgos.";
+    case 38: case 39: return L"Um cache maior ocupa mais espaço no disco. Esta opção altera o driver NVIDIA.";
+    case 51: return L"Ligar o Modo de Jogo pode afetar gravações e programas em segundo plano em alguns PCs.";
+    case 52: return L"O HAGS pode causar instabilidade ou queda de FPS em alguns PCs. Exige reiniciar.";
+    case 101: return L"Alguns anti-cheats podem bloquear a mudança de prioridade. A voz e outros programas podem falhar.";
+    case 102: return L"*NÃO RECOMENDADO* (fase de testes)\nLimitar os núcleos pode diminuir o FPS em alguns casos.";
+    case 103: return L"A busca do Windows, atualizações e downloads do sistema param durante o jogo.";
+    case 106: return L"Fechar a Xbox Game Bar pode perder uma gravação em andamento.";
+    case 107: return L"Os programas da lista são fechados à força. Trabalho não salvo será perdido.";
+    case 108: return L"Aumenta consumo e temperatura. Em notebook, reduz a duração da bateria.";
+    case 109: return L"Alternar entre janelas (Alt+Tab) pode ficar mais lento ou o jogo pode piorar.";
+    case 111: return L"Aumenta consumo e temperatura.\nEm Ryzen X3D com dois CCDs, pode REDUZIR o FPS.";
+    case 112: return L"A placa de vídeo consome e esquenta mais. Não use em notebook na bateria.";
+  }
+  return 0;
+}
+bool IsOn(int id){
+  if(id>=10&&id<17) return (cfg[0]>>(id-10))&1;
+  if(id==20) return cfg[2]!=0;
+  if(id==38||id==39) return Read(HKEY_CURRENT_USER,APP,L"nv",0)==(id==38?10240:0xFFFFFFFF);
+  if(id==51) return Read(HKEY_CURRENT_USER,GM,L"AutoGameModeEnabled",1)!=0;
+  if(id==52) return Read(HKEY_LOCAL_MACHINE,GPU,L"HwSchMode",1)==2;
+  return id>=100&&!prof.empty()&&((prof[sel].flags>>(id-100))&1);
+}
+
 void Click(HWND w,int id){
+  const wchar_t* warn=Warn(id);
+  if(warn&&!IsOn(id)){
+    std::wstring m=std::wstring(warn)+L"\n\nDeseja ativar?";
+    if(MessageBoxW(w,m.c_str(),L"Atenção",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES)return;
+  }
   int n=(int)prof.size();
   if(id==1){ on=!on; if(!on)Restore(); }
-  else if(id==2||id==3) tab=id-2;
+  else if(id>=2&&id<=4) tab=id-2;
+  else if(id==24&&cfg[3]>40) cfg[3]-=5;
+  else if(id==25&&cfg[3]<95) cfg[3]+=5;
+  else if(id==26&&cfg[4]>40) cfg[4]-=5;
+  else if(id==27&&cfg[4]<95) cfg[4]+=5;
+  else if(id==51) Change(HKEY_CURRENT_USER,GM,L"AutoGameModeEnabled",L"bakGM",!Read(HKEY_CURRENT_USER,GM,L"AutoGameModeEnabled",1));
+  else if(id==52){ Change(HKEY_LOCAL_MACHINE,GPU,L"HwSchMode",L"bakHAGS",Read(HKEY_LOCAL_MACHINE,GPU,L"HwSchMode",1)==2?1:2); Toast(w,L"Reinicie o PC para aplicar"); }
+  else if(id==38||id==39){ DWORD v=id==38?10240:0xFFFFFFFF; if(Read(HKEY_CURRENT_USER,APP,L"nv",0)==v) v=0;
+    if(NvCache(v)){ RegSetKeyValueW(HKEY_CURRENT_USER,APP,L"nv",REG_DWORD,&v,4); Toast(w,L"✓ Cache NVIDIA atualizado"); }
+    else Toast(w,L"Driver NVIDIA não aceitou a alteração"); }
   else if(id>=10&&id<17) cfg[0]^=1u<<(id-10);
   else if(id==20) cfg[2]=!cfg[2];
   else if(id==21&&cfg[1]>40) cfg[1]-=5;
@@ -335,14 +507,22 @@ void Click(HWND w,int id){
   else if(id==23) Clear(w);
   else if(id==30&&n) sel=(sel+n-1)%n;
   else if(id==31&&n) sel=(sel+1)%n;
-  else if(id==32){ Profile p={L"",L";",0xFB}; if(Pick(w,p.path)){ Restore(); prof.push_back(p); sel=n; Toast(w,L"✓ Perfil criado"); } }
-  else if(id==33&&n){ Restore(); prof.erase(prof.begin()+sel); sel=0; Toast(w,L"✓ Jogo removido"); }
+  else if(id==32){ Profile p={L"",L";",0xFB}; if(Pick(w,p.path)){ Restore(); prof.push_back(p); sel=n; Toast(w,L"✓ Perfil criado");
+      MessageBoxW(w,L"Já vêm ligadas: limpar RAM, prioridades, pausar serviços, timer, DNS, fechar Game Bar e fechar a lista (vazia).\n\nServiços param durante o jogo e gravações da Game Bar podem ser perdidas. Revise o perfil antes de jogar.",L"Atenção",MB_ICONWARNING); } }
+  else if(id==33&&n){ Restore(); if(prof[sel].flags&512) Fso(prof[sel],w,false); prof.erase(prof.begin()+sel); sel=0; Toast(w,L"✓ Jogo removido"); }
   else if(id==34&&n){ Restore(); Apps(w); }
   else if(id==35&&n){ wcscpy_s(prof[sel].kill,L";"); Toast(w,L"✓ Lista esvaziada"); }
-  else if(id==36){ if(MessageBoxW(w,L"Apagar temporários, Prefetch e cache de shaders?",L"FidelisOptmizer",MB_YESNO|MB_ICONQUESTION)==IDYES){
+  else if(id==36){ if(MessageBoxW(w,L"*NÃO RECOMENDADO*\n\nApagar os shaders pode diminuir o FPS e causar engasgos nos jogos em alguns casos.\nTambém apaga arquivos temporários e o Prefetch.\n\nDeseja continuar?",L"Atenção",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES){
       CloseHandle(CreateThread(0,0,Clean,w,0,0)); Toast(w,L"Limpando arquivos..."); } }
-  else if(id==37){ on=false; Restore(); Services(false); Toast(w,L"✓ Alterações revertidas. Otimização desligada."); }
-  else if(id>=40&&id<48&&n){ Restore(); prof[sel].flags^=1u<<(id-40); }
+  else if(id==37){ on=false; Restore(); Services(false); ParkBack(); GpuBack(); PlanBack(); for(auto&p:prof) if(p.flags&512) Fso(p,w,false);
+    Undo(HKEY_CURRENT_USER,GM,L"AutoGameModeEnabled",L"bakGM"); Undo(HKEY_LOCAL_MACHINE,GPU,L"HwSchMode",L"bakHAGS");
+    if(Read(HKEY_CURRENT_USER,APP,L"nv",0)&&NvCache(0)) RegDeleteKeyValueW(HKEY_CURRENT_USER,APP,L"nv");
+    Toast(w,L"✓ Alterações revertidas. Otimização desligada."); }
+  else if(id>=70&&id<73) sub2=id-70;
+  else if(id==80||id==81) sub1=id-80;
+  else if(id>=100&&id<113&&n){ Restore();
+    if(id==109) Fso(prof[sel],w,!(prof[sel].flags&512));
+    else prof[sel].flags^=1u<<(id-100); }
   Settings(true);
 }
 
@@ -361,7 +541,6 @@ LRESULT CALLBACK Proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
     if(msg==WM_LBUTTONDOWN){ pressed=id; SetCapture(w); }
     else { bool same=id&&id==pressed; pressed=0; ReleaseCapture(); if(same)Click(w,id); }
     InvalidateRect(w,0,FALSE); return 0; }
-  case WM_HOTKEY: Clear(w); return 0;
   case WM_PAINT: Paint(w); return 0;
   case WM_ERASEBKGND: return 1;
   case WM_ENDSESSION: if(wp)Restore(); return 0;
@@ -388,7 +567,7 @@ int WINAPI wWinMain(HINSTANCE hi,HINSTANCE,PWSTR,int show){
   RECT r={0,0,int(384*S),int(610*S)}; AdjustWindowRect(&r,st,FALSE);
   HWND w=CreateWindowW(c.lpszClassName,L"FidelisOptmizer",st,CW_USEDEFAULT,0,r.right-r.left,r.bottom-r.top,0,0,hi,0);
   BOOL dark=TRUE; DwmSetWindowAttribute(w,20,&dark,sizeof dark);
-  Services(false); RegisterHotKey(w,1,MOD_CONTROL,VK_F1);
+  Services(false); ParkBack(); GpuBack(); PlanBack();
   SetTimer(w,1,2000,0); Monitor(); ShowWindow(w,show);
   MSG m; while(GetMessageW(&m,0,0,0)>0){ TranslateMessage(&m); DispatchMessageW(&m); }
   GdiplusShutdown(tok); return 0;
