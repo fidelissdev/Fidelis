@@ -33,7 +33,7 @@ std::vector<std::wstring> stopped;
 struct Profile { wchar_t path[260]; wchar_t kill[256]; DWORD flags; };
 std::vector<Profile> prof; int sel=0,cur=-1,tab=0,pressed=0,sub1=0,sub2=0;
 DWORD cfg[11]={114,80,1,90,90,0,0x1FF,0x1FF,0x1F,0x7F,3};
-wchar_t exc[1024]=L";";
+wchar_t exc[1024]=L";", lowX[1024]=L";", ecoX[1024]=L";"; // exceções e apps adicionados
 bool Protected(const std::wstring&n);
 const wchar_t* APPS[9]={L"chrome.exe",L"msedge.exe",L"firefox.exe",L"opera.exe",L"brave.exe",L"discord.exe",L"spotify.exe",L"epicgameslauncher.exe",L"onedrive.exe"}; // áreas, limite %, automático
 DWORD flags=0; bool on=true,active=false,timerSet=false; wchar_t note[80]=L"";
@@ -270,10 +270,15 @@ int Scan(bool apply,bool background){
     if(close){
       HANDLE h=OpenProcess(PROCESS_TERMINATE,FALSE,e.th32ProcessID);
       if(h){TerminateProcess(h,0);CloseHandle(h);}
-    } else for(int a=0;a<9;a++) if(!wcscmp(e.szExeFile,APPS[a])){
-      DWORD keep=flags; if(!((cfg[6]>>a)&1)) flags&=~2u; if(!((cfg[7]>>a)&1)) flags&=~8192u;
+    } else {
+      bool low=false,eco=false;
+      for(int a=0;a<9;a++) if(!wcscmp(e.szExeFile,APPS[a])){ low=(cfg[6]>>a)&1; eco=(cfg[7]>>a)&1; }
+      if(wcsstr(lowX,n.c_str())) low=true;
+      if(wcsstr(ecoX,n.c_str())) eco=true;
+      DWORD keep=flags; if(!low) flags&=~2u; if(!eco) flags&=~8192u;
       if(flags&(2|8192)) Touch(e.th32ProcessID,BELOW_NORMAL_PRIORITY_CLASS,false);
-      flags=keep; }
+      flags=keep;
+    }
   }
   CloseHandle(snap); return found;
 }
@@ -400,6 +405,8 @@ void Settings(bool save){
   DWORD n=sizeof cfg; RegGetValueW(HKEY_CURRENT_USER,key,L"cfg2",RRF_RT_REG_BINARY,0,cfg,&n);
   n=0; if(!RegGetValueW(HKEY_CURRENT_USER,key,L"profiles",RRF_RT_REG_BINARY,0,0,&n)&&n){
     prof.resize(n/sizeof(Profile)); RegGetValueW(HKEY_CURRENT_USER,key,L"profiles",RRF_RT_REG_BINARY,0,prof.data(),&n); }
+  n=sizeof lowX; RegGetValueW(HKEY_CURRENT_USER,key,L"lowX",RRF_RT_REG_SZ,0,lowX,&n);
+  n=sizeof ecoX; RegGetValueW(HKEY_CURRENT_USER,key,L"ecoX",RRF_RT_REG_SZ,0,ecoX,&n);
   n=sizeof exc; RegGetValueW(HKEY_CURRENT_USER,key,L"exc",RRF_RT_REG_SZ,0,exc,&n);
   wchar_t m[512]={0}; n=sizeof m-4;
   if(!RegGetValueW(HKEY_CURRENT_USER,key,L"stopped",RRF_RT_REG_MULTI_SZ,0,m,&n))
@@ -480,17 +487,17 @@ void Paint(HWND w){
         const wchar_t* sec[3]={L"Desempenho",L"Energia",L"Segundo plano"};
         for(int i=0;i<3;i++){ Btn(g,70+i,18.f+i*118,192,112,28,sec[i]); if(sub2==i) Box(g,48.f+i*118,216,52,3,1,WHITE); }
         const wchar_t* a[16]={L"Limpar RAM ao abrir",L"Prioridade: jogo alta, fundo baixa",L"Núcleos físicos, sem o 0 (teste)",
-          L"Pausar serviços e Windows Update",L"Timer de 0,5 ms",L"Limpar DNS",L"Fechar Xbox Game Bar",L"Fechar os programas da lista",
+          L"Pausar serviços e Windows Update",L"Timer de 0,5 ms",L"Limpar DNS",L"Fechar Xbox Game Bar",L"Fechar programas ao abrir o jogo",
           L"Plano de desempenho máximo",L"Sem otimização de tela cheia (teste)",L"Prioridade de disco (E/S) alta",
           L"Desativar Core Parking",L"GPU NVIDIA em energia máxima",L"Modo de eficiência nos apps de fundo",L"Usar a placa de vídeo dedicada",L"Silenciar notificações (teste)"};
         const int list[3][7]={{1,2,10,9,14,-1,-1},{8,11,12,4,-1,-1,-1},{0,3,5,6,7,13,15}};
         for(int i=0;i<7;i++){ int b=list[sub2][i]; if(b<0)continue; float y=232.f+i*(sub2==2?23:30);
           Tog(g,100+b,y,a[b],(prof[sel].flags>>b)&1);
-          int arrow=b==1?200:b==13?201:b==3?202:b==7?34:0; if(arrow) Btn(g,arrow,292,y+1,26,21,L"▼"); }
+          int arrow=b==1?200:b==13?201:b==3?202:0; if(arrow) Btn(g,arrow,292,y+1,26,21,L"▼"); }
         if(sub2==2){
-          swprintf_s(t,L"Fechar: %s",prof[sel].kill[1]?prof[sel].kill+1:L"(lista vazia)");
+          swprintf_s(t,L"Serão fechados: %s",prof[sel].kill[1]?prof[sel].kill+1:L"nenhum programa escolhido");
           Text(g,t,18,394,348,20,12,DIM);
-          Btn(g,34,18,420,114,30,L"Fechar..."); Btn(g,35,135,420,114,30,L"Esvaziar"); Btn(g,57,252,420,114,30,L"Exceções");
+          Btn(g,34,18,420,230,30,L"Escolher programas a fechar"); Btn(g,35,252,420,114,30,L"Limpar lista");
         }
       }
       Btn(g,53,18,498,306,36,L"Verificar e liberar VRAM"); Btn(g,203,328,498,38,36,L"▼");
@@ -528,12 +535,21 @@ void Apps(HWND w){
   std::wstring list=prof[sel].kill; CharLowerW(&list[0]);
   HMENU menu=CreatePopupMenu(); int n=ARRAYSIZE(app);
   for(int i=0;i<n;i++) AppendMenuW(menu,list.find(L";"+std::wstring(app[i][1])+L";")!=std::wstring::npos?MF_CHECKED:0,i+1,app[i][0]);
-  AppendMenuW(menu,MF_SEPARATOR,0,0); AppendMenuW(menu,0,100,L"Outro programa (.exe)...");
+  std::vector<std::wstring> mine;
+  for(size_t a=1,b;(b=list.find(L';',a))!=std::wstring::npos;a=b+1){
+    std::wstring x=list.substr(a,b-a); bool preset=false;
+    for(int i=0;i<n;i++) preset|=x==app[i][1];
+    if(!preset) mine.push_back(x);
+  }
+  if(!mine.empty()){ AppendMenuW(menu,MF_SEPARATOR,0,0); AppendMenuW(menu,MF_GRAYED,0,L"Adicionados por você (clique para remover)"); }
+  for(int i=0;i<(int)mine.size();i++) AppendMenuW(menu,MF_CHECKED,200+i,mine[i].c_str());
+  AppendMenuW(menu,MF_SEPARATOR,0,0); AppendMenuW(menu,0,100,L"+ Adicionar meu programa (.exe)...");
   POINT p; GetCursorPos(&p);
   int c=TrackPopupMenu(menu,TPM_RETURNCMD,p.x,p.y,0,w,0); DestroyMenu(menu);
   if(!c)return;
   std::wstring name;
   if(c==100){ wchar_t f[260]=L""; if(!Pick(w,f))return; name=Base(f); CharLowerW(&name[0]); }
+  else if(c>=200) name=mine[c-200];
   else name=app[c-1][1];
   std::wstring key=L";"+name+L";";
   if(Protected(key)){
@@ -611,6 +627,29 @@ void Choose(HWND w,const wchar_t*const*names,int n,DWORD&mask){
   POINT p; GetCursorPos(&p); int c=TrackPopupMenu(m,TPM_RETURNCMD,p.x,p.y,0,w,0); DestroyMenu(m);
   if(c){ Restore(); mask^=1u<<(c-1); }
 }
+// Lista de apps de uma opção: os prontos (desmarcado = exceção) e os adicionados pelo usuário.
+void AppList(HWND w,const wchar_t*title,DWORD&mask,wchar_t*extra,const wchar_t*key){
+  std::vector<std::wstring> it; std::wstring list=extra;
+  for(size_t a=1,b;(b=list.find(L';',a))!=std::wstring::npos;a=b+1) it.push_back(list.substr(a,b-a));
+  HMENU m=CreatePopupMenu(); AppendMenuW(m,MF_GRAYED,0,title);
+  for(int i=0;i<9;i++) AppendMenuW(m,(mask>>i)&1?MF_CHECKED:0,i+1,APPS[i]);
+  if(!it.empty()){ AppendMenuW(m,MF_SEPARATOR,0,0); AppendMenuW(m,MF_GRAYED,0,L"Adicionados por você (clique para remover)"); }
+  for(int i=0;i<(int)it.size();i++) AppendMenuW(m,MF_CHECKED,20+i,it[i].c_str());
+  AppendMenuW(m,MF_SEPARATOR,0,0); AppendMenuW(m,0,100,L"+ Adicionar meu programa (.exe)...");
+  POINT p; GetCursorPos(&p); int c=TrackPopupMenu(m,TPM_RETURNCMD,p.x,p.y,0,w,0); DestroyMenu(m);
+  if(!c)return;
+  if(c==100){
+    wchar_t f[260]=L""; if(!Pick(w,f))return; std::wstring name=Base(f); CharLowerW(&name[0]);
+    std::wstring k=L";"+name+L";";
+    if(Protected(k)){ Toast(w,L"Esse programa é protegido ou está nas exceções"); return; }
+    for(int i=0;i<9;i++) if(name==APPS[i]){ Restore(); mask|=1u<<i; Toast(w,L"✓ Marcado na lista"); return; }
+    if(list.find(k)!=std::wstring::npos||list.size()+name.size()>1020)return;
+    list+=name+L";"; Toast(w,L"✓ Programa adicionado");
+  } else if(c>=20) list.erase(list.find(L";"+it[c-20]+L";"),it[c-20].size()+1);
+  else mask^=1u<<(c-1);
+  Restore(); wcscpy_s(extra,1024,list.c_str());
+  RegSetKeyValueW(HKEY_CURRENT_USER,L"Software\\FidelisOptmizer",key,REG_SZ,extra,DWORD(list.size()+1)*2);
+}
 void Areas(HWND w){
   const wchar_t* a[8]={L"Working set*",L"Cache de arquivos do sistema",L"Lista de páginas modificadas*",L"Standby list*",
     L"Standby list (sem prioridade)",L"Cache do registro",L"Combinar listas de memória",L"Cache de arquivos modificados"};
@@ -646,8 +685,8 @@ void Click(HWND w,int id){
   else if(id==22&&cfg[1]<95) cfg[1]+=5;
   else if(id==23) Clear(w);
   else if(id==54) Areas(w);
-  else if(id==200) Choose(w,APPS,9,cfg[6]);
-  else if(id==201) Choose(w,APPS,9,cfg[7]);
+  else if(id==200) AppList(w,L"Ficam com prioridade baixa (desmarque para exceção)",cfg[6],lowX,L"lowX");
+  else if(id==201) AppList(w,L"Entram no modo de eficiência (desmarque para exceção)",cfg[7],ecoX,L"ecoX");
   else if(id==202){ const wchar_t* sv[5]={L"SysMain (Superfetch)",L"Windows Search",L"Windows Update",L"Transferência em segundo plano (BITS)",L"Otimização de Entrega"}; Choose(w,sv,5,cfg[8]); }
   else if(id==203) Choose(w,APPS,9,cfg[9]);
   else if(id==204){ const wchar_t* tp[2]={L"Arquivos temporários",L"Prefetch"}; Choose(w,tp,2,cfg[10]); }
