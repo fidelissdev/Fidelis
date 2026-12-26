@@ -1,17 +1,18 @@
 ﻿[Setup]
-AppName=FidelisOptmizer
-AppVersion=1.0
-DefaultDirName={autopf}\FidelisOptmizer
-DefaultGroupName=FidelisOptmizer
+AppId=FidelisOptmizer
+AppName=FidelisOptimizer
+AppVersion=1.1
+DefaultDirName={autopf}\FidelisOptimizer
+DefaultGroupName=FidelisOptimizer
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-AppMutex=FidelisOptmizer
+AppMutex=FidelisOptimizer
 SetupIconFile=app.ico
-UninstallDisplayIcon={app}\FidelisOptmizer.exe
+UninstallDisplayIcon={app}\FidelisOptimizer.exe
 OutputDir=.
-OutputBaseFilename=FidelisOptmizer_Setup
+OutputBaseFilename=FidelisOptimizer_Setup
 Compression=lzma2
 SolidCompression=yes
 
@@ -22,14 +23,22 @@ Name: "pt"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 Name: "desktopicon"; Description: "Criar atalho na área de trabalho"
 
 [Files]
-Source: "FidelisOptmizer.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "FidelisOptimizer.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\FidelisOptmizer"; Filename: "{app}\FidelisOptmizer.exe"
-Name: "{autodesktop}\FidelisOptmizer"; Filename: "{app}\FidelisOptmizer.exe"; Tasks: desktopicon
+Name: "{group}\FidelisOptimizer"; Filename: "{app}\FidelisOptimizer.exe"
+Name: "{autodesktop}\FidelisOptimizer"; Filename: "{app}\FidelisOptimizer.exe"; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\FidelisOptmizer"; Flags: dontcreatekey uninsdeletekey
 
 [Run]
-Filename: "{app}\FidelisOptmizer.exe"; Description: "Abrir o FidelisOptmizer"; Flags: nowait postinstall skipifsilent shellexec
+Filename: "{app}\FidelisOptimizer.exe"; Description: "Abrir o FidelisOptimizer"; Flags: nowait postinstall skipifsilent shellexec
+
+[InstallDelete]
+Type: files; Name: "{app}\FidelisOptmizer.exe"
+Type: files; Name: "{group}\FidelisOptmizer.lnk"
+Type: files; Name: "{autodesktop}\FidelisOptmizer.lnk"
+
+[UninstallRun]
+Filename: "schtasks.exe"; Parameters: "/delete /f /tn FidelisOptimizer"; Flags: runhidden; RunOnceId: "task"
