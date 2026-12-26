@@ -145,11 +145,21 @@ void Privilege(){
   }
   CloseHandle(t);
 }
+// Cache de arquivos modificados: grava os dados pendentes de cada volume.
+void FlushVolumes(){
+  wchar_t v[MAX_PATH]; HANDLE f=FindFirstVolumeW(v,MAX_PATH); if(f==INVALID_HANDLE_VALUE)return;
+  do{ size_t n=wcslen(v); if(n&&v[n-1]==L'\\')v[n-1]=0;
+    HANDLE h=CreateFileW(v,GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,0,OPEN_EXISTING,0,0);
+    if(h!=INVALID_HANDLE_VALUE){ FlushFileBuffers(h); CloseHandle(h); }
+  }while(FindNextVolumeW(f,v,MAX_PATH));
+  FindVolumeClose(f);
+}
 int Purge(){
   if(!ntSet)return 0;
   MEMORYSTATUSEX a={sizeof a},b={sizeof b}; GlobalMemoryStatusEx(&a);
   DWORD r=cfg[0]; int c;
   if(r&1){c=2;ntSet(80,&c,sizeof c);}                 // working sets
+  if(r&128) FlushVolumes();
   if(r&2) SetSystemFileCacheSize((SIZE_T)-1,(SIZE_T)-1,0);
   if(r&4){c=3;ntSet(80,&c,sizeof c);}                 // lista modificada
   if(r&8){c=4;ntSet(80,&c,sizeof c);}                 // standby
@@ -218,6 +228,12 @@ void Touch(DWORD pid,DWORD prio,bool game){
 }
 
 const wchar_t* Base(const wchar_t*p){ const wchar_t*b=wcsrchr(p,L'\\'); return b?b+1:p; }
+// Nunca baixar prioridade, aplicar eficiência ou fechar: Steam, anti-cheats e Windows.
+bool Protected(const std::wstring&n){
+  return wcsstr(L";steam.exe;steamwebhelper.exe;steamservice.exe;vgc.exe;vgtray.exe;easyanticheat.exe;easyanticheat_eos.exe;beservice.exe;"
+    L"faceit.exe;faceitclient.exe;faceitservice.exe;eaanticheat.gameservice.exe;eaanticheat.gameservicelauncher.exe;pnkbstra.exe;pnkbstrb.exe;gamemon.des;gameguard.des;"
+    L"system;csrss.exe;dwm.exe;explorer.exe;winlogon.exe;svchost.exe;audiodg.exe;lsass.exe;services.exe;smss.exe;wininit.exe;taskmgr.exe;conhost.exe;fontdrvhost.exe;fidelisoptmizer.exe;",n.c_str())!=0;
+}
 int Scan(bool apply,bool background){
   int found=-1;
   HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
@@ -230,14 +246,14 @@ int Scan(bool apply,bool background){
       if(found<0||i==cur) found=i; if(i==cur) game=true; }
     if(!apply)continue;
     if(game){ Touch(e.th32ProcessID,HIGH_PRIORITY_CLASS,true); continue; }
-    if(!background)continue;
+    if(!background||Protected(n))continue;
     std::wstring k=prof[cur].kill; CharLowerW(&k[0]);
     bool close=((flags&128)&&k.find(n)!=std::wstring::npos) ||
       ((flags&64)&&wcsstr(L";gamebar.exe;gamebarftserver.exe;",n.c_str()));
     if(close){
       HANDLE h=OpenProcess(PROCESS_TERMINATE,FALSE,e.th32ProcessID);
       if(h){TerminateProcess(h,0);CloseHandle(h);}
-    } else if((flags&(2|8192))&&wcsstr(L";chrome.exe;msedge.exe;firefox.exe;discord.exe;steamwebhelper.exe;epicgameslauncher.exe;onedrive.exe;",n.c_str()))
+    } else if((flags&(2|8192))&&wcsstr(L";chrome.exe;msedge.exe;firefox.exe;discord.exe;epicgameslauncher.exe;onedrive.exe;",n.c_str()))
       Touch(e.th32ProcessID,BELOW_NORMAL_PRIORITY_CLASS,false);
   }
   CloseHandle(snap); return found;
@@ -308,11 +324,12 @@ ULONGLONG Wipe(const std::wstring&dir){
   }while(FindNextFileW(h,&f));
   FindClose(h); return total;
 }
+bool shaderRun=false;
 DWORD WINAPI Clean(LPVOID w){
   const wchar_t* dirs[]={L"%TEMP%",L"%SystemRoot%\\Prefetch",L"%LOCALAPPDATA%\\D3DSCache",L"%LOCALAPPDATA%\\NVIDIA\\DXCache",
     L"%LOCALAPPDATA%\\NVIDIA\\GLCache",L"%LOCALAPPDATA%\\AMD\\DxCache",L"%LOCALAPPDATA%\\AMD\\DxcCache"};
   ULONGLONG total=0; wchar_t p[MAX_PATH];
-  for(auto d:dirs){ DWORD n=ExpandEnvironmentStringsW(d,p,MAX_PATH); if(n&&n<=MAX_PATH&&!wcschr(p,L'%')){
+  for(int i=0;i<7;i++){ if((i>=2)!=shaderRun)continue; auto d=dirs[i]; DWORD n=ExpandEnvironmentStringsW(d,p,MAX_PATH); if(n&&n<=MAX_PATH&&!wcschr(p,L'%')){
     std::wstring s=p; while(!s.empty()&&s.back()==L'\\')s.pop_back(); total+=Wipe(s); } }
   wsprintfW(p,L"%u MB liberados.",(unsigned)(total>>20));
   MessageBoxW((HWND)w,p,L"FidelisOptmizer",MB_ICONINFORMATION); return 0;
@@ -405,31 +422,29 @@ void Paint(HWND w){
     const wchar_t* tabs[3]={L"Memória",L"Jogos",L"Sistema"};
     for(int i=0;i<3;i++){ Btn(g,2+i,18.f+i*118,58,112,30,tabs[i]); if(tab==i) Box(g,48.f+i*118,84,52,3,1,WHITE); }
     if(tab==0){
-      Box(g,10,90,364,128,10,CARD); Box(g,10,258,364,228,10,CARD);
-      const wchar_t* lab[5]={L"RAM",L"Em espera",L"VRAM",L"Paginação",L"Cache"};
-      double val[5]={ramU,standby,vramU,pfU,cacheU}, mx[5]={ramT,ramT,vramT,pfT,cacheT};
-      DWORD lim[5]={cfg[1],101,101,cfg[3],cfg[4]};
-      for(int i=0;i<5;i++){
-        float y=96.f+i*24, p=mx[i]>0?(float)(val[i]/mx[i]):0; if(p>1)p=1;
-        Color c=p*100>=lim[i]?Color(232,120,60):WHITE;
-        swprintf_s(t,L"%.1f / %.1f GB (%d%%)",val[i],mx[i],int(p*100));
-        Text(g,lab[i],18,y,80,22,12,DIM); Text(g,t,226,y,150,22,12,c);
-        Box(g,96,y+8,122,6,3,LINE); if(p>0.05f) Box(g,96,y+8,122*p,6,3,p*100>=lim[i]?c:ACC);
+      const wchar_t* title[3]={L"Física",L"Arquivo de paginação",L"Cache do sistema"};
+      const wchar_t* row[3]={L"Utilizada",L"Livre",L"Total disponível"};
+      double val[3]={ramU,pfU,cacheU}, mx[3]={ramT,pfT,cacheT}; DWORD lim[3]={cfg[1],cfg[3],cfg[4]};
+      for(int i=0;i<3;i++){
+        float y=92.f+i*73; double pc=mx[i]>0?val[i]/mx[i]*100:0; double v[2]={val[i],mx[i]-val[i]};
+        Box(g,10,y,364,19,4,CARD); Text(g,title[i],16,y,300,19,12,WHITE);
+        for(int k=0;k<3;k++){
+          double x=k<2?v[k]:mx[i]; if(x<0)x=0;
+          if(k==0) swprintf_s(t,L"%.3f%%",pc);
+          else if(x<1) swprintf_s(t,L"%.0f MB",x*1024);
+          else swprintf_s(t,L"%.1f GB",x);
+          Color c=pc>=lim[i]?Color(232,120,60):WHITE;
+          Text(g,row[k],60,y+20+k*17,130,17,12,pc>=lim[i]?c:DIM); Text(g,t,200,y+20+k*17,150,17,12,c);
+        }
       }
-      Btn(g,80,18,224,170,28,sub1==0?L"● Automática":L"Automática");
-      Btn(g,81,196,224,170,28,sub1==1?L"● O que limpar":L"O que limpar");
-      if(sub1==0){
-        Tog(g,20,264,L"Limpar automaticamente",cfg[2]!=0);
-        const wchar_t* n[3]={L"RAM",L"paginação",L"cache do sistema"}; int ix[3]={1,3,4};
-        for(int i=0;i<3;i++){ float y=296.f+i*36;
-          swprintf_s(t,L"Limite de %s: %u%%",n[i],cfg[ix[i]]); Text(g,t,18,y,240,30,13,WHITE);
-          Btn(g,i?22+i*2:21,270,y,44,30,L"−"); Btn(g,i?23+i*2:22,322,y,44,30,L"+"); }
-      } else {
-        const wchar_t* a[7]={L"Memória dos processos",L"Cache de arquivos do sistema",L"Lista de páginas modificadas",
-          L"Standby List completa",L"Standby de baixa prioridade",L"Cache do registro",L"Combinar listas de memória"};
-        for(int i=0;i<7;i++) Tog(g,10+i,262.f+i*27,a[i],(cfg[0]>>i)&1);
-      }
-      Btn(g,23,18,496,348,38,L"Limpar RAM agora");
+      swprintf_s(t,L"Em espera: %.1f GB   •   VRAM: %.1f / %.1f GB",standby,vramU,vramT);
+      Text(g,t,0,312,384,18,11,DIM,true);
+      Tog(g,20,334,L"Limpar automaticamente",cfg[2]!=0);
+      const wchar_t* n[3]={L"RAM",L"paginação",L"cache"}; int ix[3]={1,3,4};
+      for(int i=0;i<3;i++){ float y=364.f+i*31;
+        swprintf_s(t,L"Limite de %s: %u%%",n[i],cfg[ix[i]]); Text(g,t,18,y,240,26,13,WHITE);
+        Btn(g,i?22+i*2:21,270,y,44,26,L"−"); Btn(g,i?23+i*2:22,322,y,44,26,L"+"); }
+      Btn(g,23,18,476,306,40,L"Limpar memória"); Btn(g,54,328,476,38,40,L"▼");
     } else if(tab==1){
       Box(g,10,90,364,96,10,CARD); if(!prof.empty()) Box(g,10,226,364,sub2==2?232.f:sub2==0?162.f:132.f,10,CARD);
       bool has=!prof.empty(); if(sel>=(int)prof.size())sel=0;
@@ -455,15 +470,16 @@ void Paint(HWND w){
       Btn(g,53,18,498,348,36,L"Verificar e liberar VRAM");
     } else {
       DWORD nv=Read(HKEY_CURRENT_USER,APP,L"nv",0);
-      Box(g,10,98,364,92,10,CARD); Box(g,10,200,364,92,10,CARD); Box(g,10,302,364,76,10,CARD);
+      Box(g,10,98,364,192,10,CARD); Box(g,10,298,364,94,10,CARD);
       Text(g,L"WINDOWS",18,104,348,20,12,DIM);
       Tog(g,51,128,L"Modo de Jogo",Read(HKEY_CURRENT_USER,GM,L"AutoGameModeEnabled",1)!=0);
-      Tog(g,52,158,L"HAGS (exige reiniciar o PC)",Read(HKEY_LOCAL_MACHINE,GPU,L"HwSchMode",1)==2);
-      Text(g,L"PLACA DE VÍDEO NVIDIA",18,206,348,20,12,DIM);
-      Tog(g,38,230,L"Cache de shaders: 10 GB",nv==10240);
-      Tog(g,39,260,L"Cache de shaders: ilimitado",nv==0xFFFFFFFF);
-      Text(g,L"ARQUIVOS",18,308,348,20,12,DIM);
-      Btn(g,36,18,334,348,34,L"Limpar temp e shaders");
+      Tog(g,52,156,L"HAGS (exige reiniciar o PC)",Read(HKEY_LOCAL_MACHINE,GPU,L"HwSchMode",1)==2);
+      Btn(g,36,18,188,348,30,L"Limpar temporários");
+      Btn(g,55,18,230,348,30,L"⚠ Limpar cache de shaders");
+      Text(g,L"Só use se tiver problemas de driver após atualização",18,262,348,20,11,Color(232,120,60),true);
+      Text(g,L"PLACA DE VÍDEO NVIDIA",18,304,348,20,12,DIM);
+      Tog(g,38,328,L"Cache de shaders: 10 GB",nv==10240);
+      Tog(g,39,356,L"Cache de shaders: ilimitado",nv==0xFFFFFFFF);
     }
     Btn(g,37,18,544,348,36,L"Reverter todas as alterações");
     Text(g,note,0,584,384,22,12,WHITE,true);
@@ -492,8 +508,8 @@ void Apps(HWND w){
   if(c==100){ wchar_t f[260]=L""; if(!Pick(w,f))return; name=Base(f); CharLowerW(&name[0]); }
   else name=app[c-1][1];
   std::wstring key=L";"+name+L";";
-  if(wcsstr(L";explorer.exe;winlogon.exe;csrss.exe;lsass.exe;services.exe;svchost.exe;dwm.exe;smss.exe;wininit.exe;taskmgr.exe;conhost.exe;fontdrvhost.exe;fidelisoptmizer.exe;",key.c_str())){
-    Toast(w,L"Processo do sistema: não pode ser fechado"); return; }
+  if(Protected(key)){
+    Toast(w,L"Processo protegido: não pode ser fechado"); return; }
   size_t at=list.find(key);
   if(at!=std::wstring::npos){ std::wstring k=prof[sel].kill; k.erase(at,name.size()+1); wcscpy_s(prof[sel].kill,k.c_str()); Toast(w,L"✓ Removido da lista"); }
   else if(list.size()+name.size()<254){ wcscat_s(prof[sel].kill,(name+L";").c_str()); Toast(w,L"✓ Será fechado ao abrir o jogo"); }
@@ -503,6 +519,7 @@ const wchar_t* Warn(int id){
   switch(id){
     case 10: return L"Limpar a memória dos processos pode causar engasgos, principalmente durante a partida.";
     case 12: return L"Gravar a lista modificada usa o disco e pode causar travadinhas.";
+    case 17: return L"Gravar o cache de arquivos usa o disco e pode causar travadinhas.";
     case 13: return L"Limpar toda a Standby List faz o jogo reler arquivos do disco e pode causar engasgos.";
     case 20: return L"A limpeza automática pode acontecer no meio da partida e causar engasgos.";
     case 38: case 39: return L"Um cache maior ocupa mais espaço no disco. Esta opção altera o driver NVIDIA.";
@@ -522,7 +539,7 @@ const wchar_t* Warn(int id){
   return 0;
 }
 bool IsOn(int id){
-  if(id>=10&&id<17) return (cfg[0]>>(id-10))&1;
+  if(id>=10&&id<18) return (cfg[0]>>(id-10))&1;
   if(id==20) return cfg[2]!=0;
   if(id==38||id==39) return Read(HKEY_CURRENT_USER,APP,L"nv",0)==(id==38?10240:0xFFFFFFFF);
   if(id==51) return Read(HKEY_CURRENT_USER,GM,L"AutoGameModeEnabled",1)!=0;
@@ -530,6 +547,16 @@ bool IsOn(int id){
   return id>=100&&!prof.empty()&&((prof[sel].flags>>(id-100))&1);
 }
 
+void Click(HWND w,int id);
+void Areas(HWND w){
+  const wchar_t* a[8]={L"Working set",L"Cache de arquivos do sistema",L"Lista de páginas modificadas*",L"Standby list*",
+    L"Standby list (sem prioridade)",L"Cache do registro",L"Combinar listas de memória",L"Cache de arquivos modificados"};
+  HMENU m=CreatePopupMenu(); for(int i=0;i<8;i++) AppendMenuW(m,(cfg[0]>>i)&1?MF_CHECKED:0,i+1,a[i]);
+  AppendMenuW(m,MF_SEPARATOR,0,0); AppendMenuW(m,MF_GRAYED,0,L"* pode causar travadinhas");
+  POINT p; GetCursorPos(&p);
+  int c=TrackPopupMenu(m,TPM_RETURNCMD,p.x,p.y,0,w,0); DestroyMenu(m);
+  if(c) Click(w,9+c);
+}
 void Click(HWND w,int id){
   const wchar_t* warn=Warn(id);
   if(warn&&!IsOn(id)){
@@ -548,11 +575,12 @@ void Click(HWND w,int id){
   else if(id==38||id==39){ DWORD v=id==38?10240:0xFFFFFFFF; if(Read(HKEY_CURRENT_USER,APP,L"nv",0)==v) v=0;
     if(NvCache(v)){ RegSetKeyValueW(HKEY_CURRENT_USER,APP,L"nv",REG_DWORD,&v,4); Toast(w,L"✓ Cache NVIDIA atualizado"); }
     else Toast(w,L"Driver NVIDIA não aceitou a alteração"); }
-  else if(id>=10&&id<17) cfg[0]^=1u<<(id-10);
+  else if(id>=10&&id<18) cfg[0]^=1u<<(id-10);
   else if(id==20) cfg[2]=!cfg[2];
   else if(id==21&&cfg[1]>40) cfg[1]-=5;
   else if(id==22&&cfg[1]<95) cfg[1]+=5;
   else if(id==23) Clear(w);
+  else if(id==54) Areas(w);
   else if(id==53) Vram(w);
   else if(id==30&&n) sel=(sel+n-1)%n;
   else if(id==31&&n) sel=(sel+1)%n;
@@ -561,8 +589,12 @@ void Click(HWND w,int id){
   else if(id==33&&n&&MessageBoxW(w,L"Remover este jogo? As configurações do perfil serão perdidas.",L"Remover jogo",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES){ Restore(); if(prof[sel].flags&512) Fso(prof[sel],w,false); if(prof[sel].flags&16384) Dgpu(prof[sel],w,false); prof.erase(prof.begin()+sel); sel=0; Toast(w,L"✓ Jogo removido"); }
   else if(id==34&&n){ Restore(); Apps(w); }
   else if(id==35&&n){ wcscpy_s(prof[sel].kill,L";"); Toast(w,L"✓ Lista esvaziada"); }
-  else if(id==36){ if(MessageBoxW(w,L"*NÃO RECOMENDADO*\n\nApagar os shaders pode diminuir o FPS e causar engasgos nos jogos em alguns casos.\nTambém apaga arquivos temporários e o Prefetch.\n\nDeseja continuar?",L"Atenção",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES){
-      CloseHandle(CreateThread(0,0,Clean,w,0,0)); Toast(w,L"Limpando arquivos..."); } }
+  else if(id==36){ if(MessageBoxW(w,L"Apagar arquivos temporários e o Prefetch?\nFeche instaladores e documentos abertos antes.",L"Atenção",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES){
+      shaderRun=false; CloseHandle(CreateThread(0,0,Clean,w,0,0)); Toast(w,L"Limpando arquivos..."); } }
+  else if(id==55){
+    if(MessageBoxW(w,L"*NÃO RECOMENDADO*\n\nSó use se tiver problemas de driver após uma atualização.\nPode causar engasgos e queda de FPS até os shaders serem recriados.\n\nContinuar?",L"Cache de shaders (1 de 2)",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES &&
+       MessageBoxW(w,L"Tem certeza? Feche todos os jogos. O cache apagado não pode ser recuperado.",L"Cache de shaders (2 de 2)",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)==IDYES){
+      shaderRun=true; CloseHandle(CreateThread(0,0,Clean,w,0,0)); Toast(w,L"Limpando shaders..."); } }
   else if(id==37){ on=false; Restore(); Services(false); ParkBack(); GpuBack(); PlanBack(); for(auto&p:prof){ if(p.flags&512) Fso(p,w,false); if(p.flags&16384) Dgpu(p,w,false); }
     Undo(HKEY_CURRENT_USER,GM,L"AutoGameModeEnabled",L"bakGM"); Undo(HKEY_LOCAL_MACHINE,GPU,L"HwSchMode",L"bakHAGS");
     if(Read(HKEY_CURRENT_USER,APP,L"nv",0)&&NvCache(0)) RegDeleteKeyValueW(HKEY_CURRENT_USER,APP,L"nv");
